@@ -1,0 +1,430 @@
+openapi: 3.0.3
+info:
+  title: Poseidon - API de Conductores
+  version: 1.0.0
+  description: |
+    Contrato de la Lambda `poseidon-conductores-prod` (handler `index.handler`), expuesta en la API HTTP
+    `poseidon-api-prod`. Maestro de conductores por empresa (tenant).
+
+    **Autenticación.** Todas las rutas exigen un **ID token** de Cognito (`Authorization: Bearer <token>`), validado
+    por el autorizador JWT de API Gateway. El token debe traer los claims `sub` y `custom:tenant_id`; la empresa se
+    toma **solo** del token, nunca del cuerpo o de la URL. Con access token falta `custom:tenant_id` y responde 401.
+
+    **Autorización por rol** (se consulta en la tabla `usuario`; el usuario debe estar registrado y activo):
+    `consulta` < `despachador` < `admin`. Lectura: consulta o superior. Crear/editar: despachador o superior.
+    Desactivar: admin.
+
+    **Encabezados obligatorios** en todas las llamadas: `message-uuid` y `request-app-id` (se devuelven en la
+    respuesta para trazabilidad). El `POST` exige además `Idempotency-Key`.
+
+    **Formato de respuesta.** Siempre un objeto con `headers`, `messageResponse` y, según el caso, `data`
+    (más `pagination` en listados) o `errors`.
+
+    **Regla de negocio principal.** Un conductor es una *extensión de un tercero* que debe ser **persona natural**
+    (tipo de documento distinto de `N`/NIT). Cada tercero puede tener un solo conductor. Crear, editar o
+    desactivar un conductor deja al tercero pendiente de sincronizar con el RNDC (la licencia viaja con el
+    tercero en el proceso 11 del RNDC).
+  contact:
+    name: Hidrasoft S.A.S. - Equipo de desarrollo
+
+servers:
+  - url: https://5e8cpcgbwl.execute-api.us-east-1.amazonaws.com
+    description: Producción (ambiente RNDC de pruebas)
+
+security:
+  - cognitoIdToken: []
+
+tags:
+  - name: Conductores
+    description: Maestro de conductores
+
+paths:
+  /v1/conductores:
+    get:
+      tags: [Conductores]
+      summary: Listar conductores
+      description: |
+        Lista paginada, del más reciente al más antiguo. **Por defecto solo trae conductores activos**
+        (`activo=true`). `pageSize` y `pageNumber` son **obligatorios**.
+        Rol mínimo: `consulta`.
+      operationId: listarConductores
+      parameters:
+        - $ref: '#/components/parameters/MessageUuid'
+        - $ref: '#/components/parameters/RequestAppId'
+        - name: pageSize
+          in: query
+          required: true
+          description: Registros por página (1 a 200).
+          schema: { type: integer, minimum: 1, maximum: 200, example: 20 }
+        - name: pageNumber
+          in: query
+          required: true
+          description: Número de página, desde 1.
+          schema: { type: integer, minimum: 1, example: 1 }
+        - name: q
+          in: query
+          required: false
+          description: Texto a buscar (contiene, sin distinguir mayúsculas) en el **nombre** o en el **número de documento** del tercero.
+          schema: { type: string, minLength: 1, example: perez }
+        - name: licenciaVenceAntes
+          in: query
+          required: false
+          description: Solo conductores cuya licencia vence en esa fecha o antes (inclusive).
+          schema: { type: string, format: date, example: '2027-06-30' }
+        - name: activo
+          in: query
+          required: false
+          description: Filtra por estado. Si se omite, `true`. Acepta `true/false`, `1/0`, `yes/no`, `on/off`.
+          schema: { type: string, example: 'true' }
+      responses:
+        '200':
+          description: Página de conductores.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ListaConductores' }
+              example:
+                headers: { httpStatusCode: 200, httpStatusDesc: OK, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '200', responseMessage: Operación exitosa, responseDetails: La solicitud se procesó correctamente. }
+                data:
+                  - id: 3f2b6f0e-6a53-4f3a-9e0b-0f6b1f1d8a11
+                    terceroId: 9c1d2c7e-6b3f-4d57-8a8e-2f3d5a1b7c90
+                    numLicencia: '12345678'
+                    categoriaLicencia: C2
+                    licenciaVence: '2028-05-30'
+                    activo: true
+                    createdAt: '2026-12-16T14:30:00.000Z'
+                    updatedAt: '2026-12-16T14:30:00.000Z'
+                    tercero: { tipoId: C, numId: '1020304050', nombre: Juan, primerApellido: Pérez }
+                pagination: { totalElement: 1, pageSize: 20, pageNumber: 1, hasMoreElements: false }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+    post:
+      tags: [Conductores]
+      summary: Crear conductor
+      description: |
+        Convierte un tercero existente en conductor. El tercero debe existir, estar **activo** y ser **persona natural**.
+        `categoriaLicencia` se recibe como **alias** del catálogo RNDC `categoria_licencia` (se traduce internamente a código).
+        Rol mínimo: `despachador`.
+
+        **Idempotencia.** Reenviar la misma `Idempotency-Key` con el mismo cuerpo devuelve la respuesta original sin
+        crear otro conductor; la misma clave con una solicitud distinta responde 409.
+      operationId: crearConductor
+      parameters:
+        - $ref: '#/components/parameters/MessageUuid'
+        - $ref: '#/components/parameters/RequestAppId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CrearConductor' }
+            example:
+              terceroId: 9c1d2c7e-6b3f-4d57-8a8e-2f3d5a1b7c90
+              numLicencia: '12345678'
+              categoriaLicencia: C2
+              licenciaVence: '2028-05-30'
+      responses:
+        '201':
+          description: Conductor creado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaConductor' }
+        '400':
+          description: |
+            Datos inválidos (campos faltantes o con formato incorrecto, campos no permitidos), tercero **inactivo** o
+            persona jurídica ("Un conductor debe ser persona natural"), categoría que no existe en el catálogo,
+            o falta `Idempotency-Key` / `message-uuid` / `request-app-id`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+              example:
+                headers: { httpStatusCode: 400, httpStatusDesc: BAD_REQUEST, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '400', responseMessage: Solicitud incorrecta, responseDetails: Los datos enviados son inválidos o están mal formateados. }
+                errors: [{ errorCode: '400', errorDetail: 'Un conductor debe ser persona natural' }]
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404':
+          description: El tercero indicado en `terceroId` no existe.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+        '409':
+          description: El tercero ya es conductor, o la `Idempotency-Key` ya se usó con una solicitud distinta.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+  /v1/conductores/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdConductor'
+      - $ref: '#/components/parameters/MessageUuid'
+      - $ref: '#/components/parameters/RequestAppId'
+    get:
+      tags: [Conductores]
+      summary: Obtener un conductor
+      description: Devuelve el conductor (activo o inactivo) con el resumen de su tercero. Rol mínimo `consulta`.
+      operationId: obtenerConductor
+      responses:
+        '200':
+          description: Conductor encontrado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaConductor' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+    put:
+      tags: [Conductores]
+      summary: Editar o reactivar un conductor
+      description: |
+        Edición **parcial**: solo se modifican los campos enviados. Un campo con `null` borra su valor.
+        Por `PUT` **solo se puede reactivar** (`activo: true`); para desactivar se usa `DELETE`.
+        No se puede cambiar el tercero del conductor. Rol mínimo `despachador`.
+      operationId: editarConductor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EditarConductor' }
+            example:
+              licenciaVence: '2029-01-15'
+              categoriaLicencia: C3
+      responses:
+        '200':
+          description: Conductor actualizado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaConductor' }
+        '400':
+          description: 'Datos inválidos, campos no permitidos, activo=false (no admitido por PUT) o categoría inexistente en el catálogo.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+    delete:
+      tags: [Conductores]
+      summary: Desactivar un conductor
+      description: |
+        Baja lógica (`activo = false`); no borra el registro. **Solo `admin`.**
+        Se rechaza con 409 si el conductor está en un viaje abierto o en un manifiesto en estado
+        `BORRADOR`, `EN_COLA` o `RECHAZADO` (como conductor principal o secundario).
+      operationId: desactivarConductor
+      responses:
+        '200':
+          description: 'Conductor desactivado (se devuelve con activo=false).'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaConductor' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '409':
+          description: El conductor está en un viaje o manifiesto abierto.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+              example:
+                headers: { httpStatusCode: 409, httpStatusDesc: CONFLICT, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '409', responseMessage: Conflicto de recursos, responseDetails: La operación genera un conflicto con el estado actual del recurso. }
+                errors: [{ errorCode: '409', errorDetail: El conductor está en un viaje o manifiesto abierto }]
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+components:
+  securitySchemes:
+    cognitoIdToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: ID token de Cognito (pool `us-east-1_YJdKEkmQ2`) con `sub` y `custom:tenant_id`. No usar access token.
+
+  parameters:
+    MessageUuid:
+      name: message-uuid
+      in: header
+      required: true
+      description: Identificador de la solicitud (UUID). Se devuelve en `headers.messageUuid` de la respuesta.
+      schema: { type: string, example: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101 }
+    RequestAppId:
+      name: request-app-id
+      in: header
+      required: true
+      description: Identificador de la aplicación que llama. Se devuelve en `headers.requestAppId`.
+      schema: { type: string, example: poseidon-front }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Clave única por operación (máx. 100 caracteres). Reutilizarla solo para reintentar la misma operación.
+      schema: { type: string, maxLength: 100, example: crear-conductor-001 }
+    IdConductor:
+      name: id
+      in: path
+      required: true
+      description: UUID del conductor. Un id mal formado se responde igual que uno inexistente (404).
+      schema: { type: string, format: uuid }
+
+  schemas:
+    CrearConductor:
+      type: object
+      additionalProperties: false
+      required: [terceroId]
+      properties:
+        terceroId:
+          type: string
+          format: uuid
+          description: Tercero (persona natural, activo) que será conductor. Un tercero solo puede tener un conductor.
+        numLicencia:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 200
+          description: Número de licencia de conducción (se recorta de espacios).
+        categoriaLicencia:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 200
+          description: Alias de la categoría según el catálogo RNDC `categoria_licencia` (ej. C2).
+        licenciaVence:
+          type: string
+          format: date
+          nullable: true
+          description: Fecha de vencimiento de la licencia (AAAA-MM-DD).
+
+    EditarConductor:
+      type: object
+      additionalProperties: false
+      description: Todos los campos son opcionales; solo se cambian los enviados.
+      properties:
+        numLicencia: { type: string, nullable: true, minLength: 1, maxLength: 200 }
+        categoriaLicencia: { type: string, nullable: true, minLength: 1, maxLength: 200, description: Alias del catálogo `categoria_licencia`. }
+        licenciaVence: { type: string, format: date, nullable: true }
+        activo:
+          type: boolean
+          enum: [true]
+          description: Solo admite `true` (reactivar). Para desactivar use DELETE.
+
+    TerceroResumen:
+      type: object
+      description: Datos del tercero asociado al conductor.
+      properties:
+        tipoId: { type: string, enum: [C, N, E, P, T], description: 'Tipo de documento (C cédula, E extranjería, P pasaporte, T tarjeta de identidad; N = NIT, no válido para conductor).' }
+        numId: { type: string, example: '1020304050' }
+        nombre: { type: string, example: Juan }
+        primerApellido: { type: string, nullable: true, example: Pérez }
+
+    Conductor:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        terceroId: { type: string, format: uuid }
+        numLicencia: { type: string, nullable: true }
+        categoriaLicencia: { type: string, nullable: true, description: Alias de la categoría de licencia. }
+        licenciaVence: { type: string, format: date, nullable: true }
+        activo: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        tercero: { $ref: '#/components/schemas/TerceroResumen' }
+
+    EncabezadoRespuesta:
+      type: object
+      properties:
+        httpStatusCode: { type: integer, example: 200 }
+        httpStatusDesc: { type: string, example: OK }
+        messageUuid: { type: string, description: Eco del encabezado `message-uuid`. }
+        requestAppId: { type: string, description: Eco del encabezado `request-app-id`. }
+        requestDatetime: { type: string, format: date-time }
+
+    MensajeRespuesta:
+      type: object
+      properties:
+        responseCode: { type: string, example: '200' }
+        responseMessage: { type: string, example: Operación exitosa }
+        responseDetails: { type: string, example: La solicitud se procesó correctamente. }
+
+    Paginacion:
+      type: object
+      properties:
+        totalElement: { type: integer, description: Total de registros que cumplen el filtro. }
+        pageSize: { type: integer }
+        pageNumber: { type: integer }
+        hasMoreElements: { type: boolean }
+
+    ListaConductores:
+      type: object
+      properties:
+        headers: { $ref: '#/components/schemas/EncabezadoRespuesta' }
+        messageResponse: { $ref: '#/components/schemas/MensajeRespuesta' }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Conductor' }
+        pagination: { $ref: '#/components/schemas/Paginacion' }
+
+    RespuestaConductor:
+      type: object
+      properties:
+        headers: { $ref: '#/components/schemas/EncabezadoRespuesta' }
+        messageResponse: { $ref: '#/components/schemas/MensajeRespuesta' }
+        data: { $ref: '#/components/schemas/Conductor' }
+
+    ErrorItem:
+      type: object
+      properties:
+        errorCode: { type: string, example: '400' }
+        errorDetail: { type: string, description: 'Mensaje legible. En validación incluye el campo, ej. `terceroId: Invalid UUID` o `pageSize: Too big: expected number to be <=200`; con varios campos inválidos viene un elemento por error.' }
+
+    RespuestaError:
+      type: object
+      properties:
+        headers: { $ref: '#/components/schemas/EncabezadoRespuesta' }
+        messageResponse: { $ref: '#/components/schemas/MensajeRespuesta' }
+        errors:
+          type: array
+          items: { $ref: '#/components/schemas/ErrorItem' }
+
+  responses:
+    SolicitudInvalida:
+      description: Parámetros inválidos (por ejemplo falta `pageSize`/`pageNumber`) o faltan los encabezados `message-uuid` / `request-app-id`.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+    NoAutenticado:
+      description: Token ausente, vencido o sin `custom:tenant_id` (el de API Gateway responde `{"message":"Unauthorized"}` si el JWT es inválido).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+    Prohibido:
+      description: El usuario no está registrado o está inactivo, o su rol no alcanza para la operación.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+          example:
+            headers: { httpStatusCode: 403, httpStatusDesc: FORBIDDEN, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+            messageResponse: { responseCode: '403', responseMessage: Acceso denegado, responseDetails: No tiene permiso para esta operación. }
+            errors: [{ errorCode: '403', errorDetail: Su rol no permite esta operación }]
+    NoEncontrado:
+      description: El conductor no existe (o el id está mal formado).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+          example:
+            headers: { httpStatusCode: 404, httpStatusDesc: NOT_FOUND, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+            messageResponse: { responseCode: '404', responseMessage: Recurso no encontrado, responseDetails: El recurso solicitado no existe o no está disponible. }
+            errors: [{ errorCode: '404', errorDetail: Conductor no encontrado }]
+    ErrorInterno:
+      description: Error inesperado. El detalle no se expone al cliente (revisar CloudWatch con el `messageUuid`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
