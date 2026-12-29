@@ -158,6 +158,70 @@ paths:
               schema: { $ref: '#/components/schemas/RespuestaError' }
         '500': { $ref: '#/components/responses/ErrorInterno' }
 
+  /v1/conductores/cargue:
+    post:
+      tags: [Conductores]
+      summary: Cargue masivo de conductores
+      description: |
+        Crea varios conductores de una vez a partir de filas ya leídas por el front (la API **no recibe archivos**; el
+        navegador genera la plantilla `.xlsx`, la lee y envía JSON). Rol mínimo: `despachador`. Exige `Idempotency-Key`.
+
+        **Cada fila:** los datos del tercero (tipo y número de identificación, nombre, apellidos, teléfono, dirección,
+        municipio, régimen simple) y la licencia (`numLicencia`, `categoriaLicencia`, `licenciaVence`). Si el tercero ya
+        existe se reutiliza para crear su conductor.
+
+        **Todo o nada.** Si **alguna** fila tiene error no se guarda ninguna, y la respuesta lista `fila`, `campo` y
+        `mensaje` de todos los errores. Con `validarSolamente: true` se valida sin guardar. Máximo **200 filas** por envío.
+        Un conductor que ya existe **no se modifica** y se informa en `omitidos`.
+        No envía nada al RNDC: la sincronización sigue como hoy. **Atención:** en el RNDC de **pruebas**, reenviar un
+        conductor que ya existe allá le reemplaza la licencia por una por defecto.
+      operationId: cargarConductores
+      parameters:
+        - $ref: '#/components/parameters/MessageUuid'
+        - $ref: '#/components/parameters/RequestAppId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [validarSolamente, filas]
+              properties:
+                validarSolamente: { type: boolean, description: Si es true valida sin guardar. }
+                filas:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items: { type: object, additionalProperties: true }
+            example:
+              validarSolamente: true
+              filas:
+                - { tipoId: C, numId: '80664640', nombre: CONDUCTOR, primerApellido: PRUEBA, telefono: '3000000002', direccion: CALLE 2 NO. 2-2, municipio: '25286000', regimenSimple: false, numLicencia: PRUEBA1, categoriaLicencia: C2, licenciaVence: '2030-01-01' }
+      responses:
+        '200':
+          description: Resultado del cargue (o de la validación).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      creados: { type: integer }
+                      omitidos:
+                        type: array
+                        items: { type: object, properties: { fila: { type: integer }, motivo: { type: string } } }
+                      errores:
+                        type: array
+                        items: { type: object, properties: { fila: { type: integer }, campo: { type: string }, mensaje: { type: string } } }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '409': { description: La `Idempotency-Key` ya se usó con una solicitud distinta. }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
   /v1/conductores/{id}:
     parameters:
       - $ref: '#/components/parameters/IdConductor'

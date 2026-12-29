@@ -149,6 +149,15 @@ Resources:
       AuthorizerId: !Ref AuthorizerId
       Target: !Sub integrations/${ConductoresIntegration}
 
+  RutaCargue:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: 'POST /v1/conductores/cargue'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref AuthorizerId
+      Target: !Sub integrations/${ConductoresIntegration}
+
   RutaObtener:
     Type: AWS::ApiGatewayV2::Route
     Properties:
